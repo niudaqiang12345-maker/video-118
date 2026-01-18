@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Video Stream</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            background-color: #000;
+            overflow: hidden;
+            font-family: Arial, sans-serif;
+            height: 100vh;
+            width: 100vw;
+            touch-action: none;
+            -webkit-user-select: none;
+            user-select: none;
+        }
+
+        #video-container {
+            width: 100%;
+            height: 100vh;
+            position: relative;
+        }
+
+        #video-frame {
+            width: 100%;
+            height: 100%;
+            border: none;
+            display: block;
+        }
+
+        #error-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0,0,0,0.9);
+            display: none;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 200;
+        }
+
+        #error-overlay.show {
+            display: flex;
+        }
+
+        #error-overlay h2 {
+            color: #fff;
+            font-size: 16px;
+            font-weight: normal;
+            margin-bottom: 20px;
+            text-align: center;
+        }
+
+        #error-overlay a {
+            color: #4af;
+            font-size: 14px;
+            padding: 12px 30px;
+            border: 1px solid #4af;
+            border-radius: 4px;
+            text-decoration: none;
+        }
+
+        #error-overlay a:hover {
+            background: #4af;
+            color: #000;
+        }
+
+        #status-bar {
+            position: fixed;
+            top: 10px;
+            left: 10px;
+            color: #fff;
+            font-size: 11px;
+            opacity: 0.4;
+            z-index: 100;
+            line-height: 1.6;
+        }
+
+        #add-trigger {
+            position: fixed;
+            bottom: 10px;
+            right: 10px;
+            width: 40px;
+            height: 40px;
+            z-index: 101;
+            opacity: 0.05;
+        }
+
+        #add-form {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background-color: rgba(0, 0, 0, 0.9);
+            padding: 15px;
+            border-radius: 8px;
+            z-index: 102;
+            display: none;
+            width: 90%;
+            max-width: 400px;
+        }
+
+        #add-form h3 {
+            color: #fff;
+            font-size: 14px;
+            margin-bottom: 10px;
+            font-weight: normal;
+        }
+
+        #add-form textarea {
+            width: 100%;
+            height: 150px;
+            padding: 10px;
+            margin-bottom: 10px;
+            background-color: #222;
+            color: #fff;
+            border: 1px solid #444;
+            border-radius: 4px;
+            resize: none;
+            font-size: 12px;
+        }
+
+        .btn-group {
+            display: flex;
+            gap: 10px;
+        }
+
+        #add-form button {
+            flex: 1;
+            padding: 10px;
+            background-color: #333;
+            color: #fff;
+            border: 1px solid #555;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 12px;
+        }
+
+        #add-form button.primary {
+            background-color: #2a5;
+            border-color: #2a5;
+        }
+
+        #queue-preview {
+            position: fixed;
+            bottom: 60px;
+            right: 10px;
+            color: #fff;
+            font-size: 10px;
+            opacity: 0.3;
+            z-index: 100;
+            text-align: right;
+        }
+
+        #loading-hint {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: #666;
+            font-size: 12px;
+            z-index: 99;
+            pointer-events: none;
+        }
+    </style>
+</head>
+<body>
+    <div id="video-container">
+        <iframe id="video-frame" allow="autoplay; fullscreen"></iframe>
+    </div>
+    
+    <!-- 错误覆盖层 -->
+    <div id="error-overlay">
+        <h2>Video blocked<br>Click to open in new tab</h2>
+        <a id="error-link" href="#" target="_blank">OPEN VIDEO</a>
+    </div>
+
+    <div id="loading-hint">Loading...</div>
+    <div id="status-bar">
+        <span id="current-index">0</span> / <span id="total-count">0</span>
+    </div>
+    <div id="queue-preview">
+        Queue: <span id="queue-count">0</span>
+    </div>
+    <div id="add-trigger" onclick="showAddForm()"></div>
+    
+    <div id="add-form">
+        <h3>Batch Add Videos (one URL per line)</h3>
+        <textarea id="video-urls" placeholder="https://example.com/video1&#10;https://example.com/video2&#10;..."></textarea>
+        <div class="btn-group">
+            <button onclick="hideAddForm()">Cancel</button>
+            <button class="primary" onclick="addVideos()">Add All</button>
+        </div>
+    </div>
+
+    <script>
+        const StorageKey = 'videoStreamData';
+        let appData = {
+            queue: [],
+            playCount: {},
+            lastIndex: 0
+        };
+
+        let currentVideoIndex = 0;
+        let loadTimeout = null;
+        let preloadTimeout = null;
+        let isLoading = false;
+        let touchStartY = 0;
+        let errorCount = 0;
+
+        function init() {
+            try {
+                const saved = localStorage.getItem(StorageKey);
+                if (saved) {
+                    appData = JSON.parse(saved);
+                }
+                
+                if (appData.queue.length > 0) {
+                    currentVideoIndex = Math.min(appData.lastIndex, appData.queue.length - 1);
+                }
+                
+                updateUI();
+                loadVideo(currentVideoIndex, true);
+                preloadNext();
+            } catch (e) {
+                console.error('Init error:', e);
+            }
+        }
+
+        function saveData() {
+            setTimeout(() => {
+                appData.lastIndex = currentVideoIndex;
+                localStorage.setItem(StorageKey, JSON.stringify(appData));
+            }, 100);
+        }
+
+        function loadVideo(index, isInit = false) {
+            if (isLoading || index < 0 || index >= appData.queue.length) return;
+            
+            const videoFrame = document.getElementById('video-frame');
+            const errorOverlay = document.getElementById('error-overlay');
+            const videoUrl = appData.queue[index];
+            
+            if (!videoUrl) {
+                nextVideo();
+                return;
+            }
+
+            isLoading = true;
+            errorOverlay.classList.remove('show');
+
+            clearTimeout(loadTimeout);
+
+            // 加载超时（5秒）
+            loadTimeout = setTimeout(() => {
+                showError(videoUrl);
+            }, 5000);
+
+            videoFrame.src = videoUrl;
+
+            // 检测 iframe 加载错误
+            videoFrame.onload = function() {
+                clearTimeout(loadTimeout);
+                isLoading = false;
+                errorCount = 0;
+                
+                // 更新计数
+                const urlKey = getUrlKey(videoUrl);
+                appData.playCount[urlKey] = (appData.playCount[urlKey] || 0) + 1;
+                updateUI();
+                saveData();
+            };
+
+            videoFrame.onerror = function() {
+                showError(videoUrl);
+            };
+        }
+
+        function showError(videoUrl) {
+            clearTimeout(loadTimeout);
+            isLoading = false;
+            errorCount++;
+            
+            const errorOverlay = document.getElementById('error-overlay');
+            const errorLink = document.getElementById('error-link');
+            
+            errorLink.href = videoUrl;
+            errorOverlay.classList.add('show');
+            
+            // 5秒后自动跳过
+            if (errorCount < 3) {
+                setTimeout(() => {
+                    errorOverlay.classList.remove('show');
+                    nextVideo();
+                }, 5000);
+            } else {
+                // 连续3个错误，直接跳过
+                setTimeout(() => {
+                    errorOverlay.classList.remove('show');
+                    nextVideo();
+                }, 2000);
+            }
+        }
+
+        function preloadNext() {
+            clearTimeout(preloadTimeout);
+            preloadTimeout = setTimeout(() => {
+                const nextIndex = (currentVideoIndex + 1) % appData.queue.length;
+                if (appData.queue[nextIndex]) {
+                    let preloadFrame = document.getElementById('preload-frame');
+                    if (!preloadFrame) {
+                        preloadFrame = document.createElement('iframe');
+                        preloadFrame.id = 'preload-frame';
+                        preloadFrame.style.display = 'none';
+                        document.body.appendChild(preloadFrame);
+                    }
+                    preloadFrame.src = appData.queue[nextIndex];
+                }
+            }, 2000);
+        }
+
+        function getUrlKey(url) {
+            return url.split('?')[0];
+        }
+
+        function nextVideo() {
+            if (appData.queue.length <= 1) return;
+            currentVideoIndex = (currentVideoIndex + 1) % appData.queue.length;
+            loadVideo(currentVideoIndex);
+            updateUI();
+            preloadNext();
+        }
+
+        function prevVideo() {
+            if (appData.queue.length <= 1) return;
+            currentVideoIndex = (currentVideoIndex - 1 + appData.queue.length) % appData.queue.length;
+            loadVideo(currentVideoIndex);
+            updateUI();
+        }
+
+        function updateUI() {
+            document.getElementById('current-index').textContent = currentVideoIndex + 1;
+            document.getElementById('total-count').textContent = appData.queue.length;
+            document.getElementById('queue-count').textContent = appData.queue.length;
+        }
+
+        function showAddForm() {
+            document.getElementById('add-form').style.display = 'block';
+            document.getElementById('video-urls').focus();
+        }
+
+        function hideAddForm() {
+            document.getElementById('add-form').style.display = 'none';
+            document.getElementById('video-urls').value = '';
+        }
+
+        function addVideos() {
+            const textarea = document.getElementById('video-urls');
+            const text = textarea.value.trim();
+            
+            if (!text) return;
+
+            const urls = text.split(/[\n,\s]+/)
+                .map(url => url.trim())
+                .filter(url => url.length > 0 && url.startsWith('http'));
+
+            if (urls.length === 0) {
+                alert('No valid URLs found');
+                return;
+            }
+
+            let added = 0;
+            urls.forEach(url => {
+                if (!appData.queue.includes(url)) {
+                    appData.queue.push(url);
+                    added++;
+                }
+            });
+
+            updateUI();
+            saveData();
+            
+            if (appData.queue.length === added) {
+                currentVideoIndex = 0;
+                loadVideo(0);
+            }
+            
+            preloadNext();
+            hideAddForm();
+            console.log(`Added ${added} videos`);
+        }
+
+        // 触摸事件
+        document.addEventListener('touchstart', e => {
+            touchStartY = e.touches[0].screenY;
+        }, { passive: true });
+
+        document.addEventListener('touchend', e => {
+            const touchEndY = e.changedTouches[0].screenY;
+            const diff = touchStartY - touchEndY;
+            
+            if (Math.abs(diff) > 50) {
+                if (diff > 0) nextVideo();
+                else prevVideo();
+            }
+        }, { passive: true });
+
+        // 滚轮事件
+        let wheelTimeout = null;
+        document.addEventListener('wheel', e => {
+            clearTimeout(wheelTimeout);
+            wheelTimeout = setTimeout(() => {
+                if (e.deltaY < -30) nextVideo();
+                else if (e.deltaY > 30) prevVideo();
+            }, 50);
+        }, { passive: true });
+
+        // 键盘事件
+        document.addEventListener('keydown', e => {
+            if (e.key === 'a' || e.key === 'A') showAddForm();
+            else if (e.key === 'Escape') hideAddForm();
+            else if (e.key === 'ArrowDown' || e.key === 'PageDown') nextVideo();
+            else if (e.key === 'ArrowUp' || e.key === 'PageUp') prevVideo();
+        });
+
+        // 长按触发
+        let pressTimer = null;
+        const addTrigger = document.getElementById('add-trigger');
+
+        addTrigger.addEventListener('mousedown', () => {
+            pressTimer = setTimeout(() => showAddForm(), 800);
+        });
+        addTrigger.addEventListener('mouseup', () => clearTimeout(pressTimer));
+        addTrigger.addEventListener('touchstart', (e) => {
+            pressTimer = setTimeout(() => showAddForm(), 800);
+        }, { passive: true });
+        addTrigger.addEventListener('touchend', () => clearTimeout(pressTimer));
+
+        // 默认视频
+        const defaultVideos = [
+            'https://www.youtube.com/embed/dQw4w9WgXcQ',
+            'https://www.youtube.com/embed/dQw4w9WgXcQ',
+            'https://www.youtube.com/embed/dQw4w9WgXcQ'
+        ];
+
+        if (appData.queue.length === 0) {
+            appData.queue = [...defaultVideos];
+            saveData();
+        }
+
+        init();
+        setTimeout(() => document.getElementById('loading-hint').style.display = 'none', 500);
+    </script>
+</body>
+</html>
